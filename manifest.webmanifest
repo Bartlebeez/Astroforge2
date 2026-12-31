@@ -1,7 +1,7 @@
 {
   "name": "AstroForge Astrophotography",
   "short_name": "AstroForge",
-  "description": "Experimental Canon CR2 calibration, stacking and astronomy export",
+  "description": "Experimental Multi-camera RAW and FITS calibration, stacking and astronomy export",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
