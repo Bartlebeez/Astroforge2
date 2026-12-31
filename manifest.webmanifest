@@ -1,7 +1,7 @@
 {
-  "name": "AstroForge Astrophotography",
+  "name": "AstroForge Studio",
   "short_name": "AstroForge",
-  "description": "Experimental Multi-camera RAW and FITS calibration, stacking and astronomy export",
+  "description": "Edit a single image or stack astrophotography exposures",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
