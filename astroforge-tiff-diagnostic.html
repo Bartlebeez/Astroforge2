@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AstroForge | TIFF Diagnostic</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0%,#20345b,#080e20 65%);color:#edf7ff;font:16px system-ui,-apple-system,sans-serif;padding:18px}main{max-width:720px;margin:auto}h1{font-size:1.6rem;color:#8fe7ff}p{line-height:1.5;color:#c4d6ed}.card{background:#14213b;border:1px solid #3e597e;border-radius:18px;padding:18px;margin:16px 0}input{display:block;width:100%;padding:12px;border:1px solid #6488a6;border-radius:10px;background:#0a152d;color:white}button{border:0;border-radius:12px;background:#167eaa;color:white;padding:12px 18px;font:inherit;margin:10px 8px 0 0}button:disabled{opacity:.45}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#081328;border-radius:12px;padding:14px;font:13px/1.55 ui-monospace,monospace;max-height:65vh;overflow:auto}small{color:#b9d1e7}.badge{color:#9ef1d5}
+</style></head><body><main><h1>AstroForge · TIFF Diagnostic</h1><p>Find out why a TIFF won't open in the editor. This tool reads only metadata from your selected file on your device. It does not upload the photograph or decode the image pixels.</p><section class="card"><label for="file">Choose TIFF (.tif or .tiff)</label><input id="file" type="file" accept=".tif,.tiff,image/tiff,application/octet-stream"><button id="analyze">Analyze TIFF</button><button id="copy" disabled>Copy Report</button><p id="status" role="status">Waiting for a file.</p></section><section class="card"><strong>Diagnostic report</strong><pre id="report">Choose a file, then tap Analyze TIFF.</pre><small>Only share the report, not the image. The report includes the filename, which you can remove if you'd prefer.</small></section></main><script>
+'use strict';
+const fileEl=document.getElementById('file'),statusEl=document.getElementById('status'),reportEl=document.getElementById('report'),copy=document.getElementById('copy');
+let lastReport='';
+const tags={254:'NewSubfileType',256:'ImageWidth',257:'ImageLength',258:'BitsPerSample',259:'Compression',262:'PhotometricInterpretation',273:'StripOffsets',274:'Orientation',277:'SamplesPerPixel',278:'RowsPerStrip',279:'StripByteCounts',284:'PlanarConfiguration',317:'Predictor',322:'TileWidth',323:'TileLength',324:'TileOffsets',325:'TileByteCounts',330:'SubIFDs',338:'ExtraSamples',339:'SampleFormat',34675:'ICCProfile'};
+const compression={1:'None',5:'LZW',7:'JPEG',8:'Adobe Deflate/ZIP',32773:'PackBits',32946:'Deflate/ZIP (legacy)'};
+const photo={0:'WhiteIsZero',1:'BlackIsZero',2:'RGB',3:'Palette',5:'CMYK',6:'YCbCr',8:'CIELab',32803:'CFA/Bayer'};
+const types={1:1,2:1,3:2,4:4,5:8,6:1,7:1,8:2,9:4,10:8,11:4,12:8,13:4,16:8,17:8,18:8};
+function fmt(v){return Array.isArray(v)?v.join(', '):String(v)}
+async function analyze(file){
+ const read=async(offset,length)=>{if(!Number.isSafeInteger(offset)||offset<0||length<0||offset+length>file.size)throw Error('Metadata points outside the file');return new DataView(await file.slice(offset,offset+length).arrayBuffer())};
+ const head=await read(0,Math.min(file.size,16));if(head.byteLength<8)throw Error('File too short for TIFF header');
+ const sig=String.fromCharCode(head.getUint8(0),head.getUint8(1)),le=sig==='II';if(!le&&sig!=='MM')throw Error('Not a TIFF: missing II/MM byte-order marker');
+ const magic=head.getUint16(2,le),big=magic===43;if(magic!==42&&!big)throw Error('Unsupported TIFF header version '+magic);
+ if(big&&(head.getUint16(4,le)!==8||head.getUint16(6,le)!==0))throw Error('Invalid BigTIFF header');
+ function uint64(view,at){const v=view.getBigUint64(at,le);if(v>BigInt(Number.MAX_SAFE_INTEGER))throw Error('TIFF offset exceeds safe JavaScript integer');return Number(v)}
+ let ifd=big?uint64(head,8):head.getUint32(4,le);const lines=[`File: ${file.name}`,`Size: ${file.size.toLocaleString()} bytes`,`TIFF: ${big?'BigTIFF':'Classic TIFF'}`,`Byte order: ${le?'Little endian (II)':'Big endian (MM)'}`];
+ const entrySize=big?20:12,countSize=big?8:2,inlineSize=big?8:4;let primary=null;
+ for(let page=0;page<Math.min(3,3)&&ifd;page++){
+  const countView=await read(ifd,countSize),count=big?uint64(countView,0):countView.getUint16(0,le);if(count>4096)throw Error('Too many TIFF directory entries');
+  const directory=await read(ifd+countSize,count*entrySize+(big?8:4)),fields=new Map();
+  for(let i=0;i<count;i++){
+   const o=i*entrySize,tag=directory.getUint16(o,le),type=directory.getUint16(o+2,le),n=big?uint64(directory,o+4):directory.getUint32(o+4,le),size=types[type];
+   if(!size||n===0||n>100000000)continue;
+   const total=n*size;if(!Number.isSafeInteger(total))continue;
+   const valueOffset=o+(big?12:8),absolute=total<=inlineSize?null:(big?uint64(directory,valueOffset):directory.getUint32(valueOffset,le));
+   let data;try{data=total<=inlineSize?new DataView(directory.buffer,directory.byteOffset+valueOffset,total):await read(absolute,Math.min(total,256));}catch{fields.set(tag,'[invalid offset]');continue}
+   let vals=[];const limit=Math.min(n,Math.floor(data.byteLength/size),12);
+   for(let j=0;j<limit;j++){
+    const x=j*size;
+    if(type===3)vals.push(data.getUint16(x,le));else if(type===4||type===13)vals.push(data.getUint32(x,le));else if(type===16||type===18)vals.push(uint64(data,x));else if(type===1||type===6||type===7)vals.push(data.getUint8(x));else if(type===8)vals.push(data.getInt16(x,le));else if(type===9)vals.push(data.getInt32(x,le));else if(type===11)vals.push(data.getFloat32(x,le));else if(type===12)vals.push(data.getFloat64(x,le));else if(type===2)vals.push(String.fromCharCode(data.getUint8(x)));else vals.push('[complex value]');
+   }
+   fields.set(tag,vals.length===1?vals[0]:vals.concat(n>limit?['…']:[]));
+  }
+  if(page===0)primary=fields;
+  lines.push(`\n--- Image directory ${page+1} ---`);
+  for(const tag of [256,257,259,258,262,277,284,317,339,338,273,279,278,322,323,324,325,330]){
+   if(!fields.has(tag))continue;const val=fields.get(tag);let suffix='';if(tag===259)suffix=` (${compression[val]||'Other/unknown'})`;if(tag===262)suffix=` (${photo[val]||'Other/unknown'})`;
+   lines.push(`${tags[tag]||tag} [${tag}]: ${fmt(val)}${suffix}`);
+  }
+  const nextAt=count*entrySize; ifd=big?uint64(directory,nextAt):directory.getUint32(nextAt,le);
+ }
+ if(primary){
+  const get=(tag,def)=>{const x=primary.get(tag);return Array.isArray(x)?x[0]:x??def};
+  const bits=primary.get(258)??[8,8,8],bitsArr=Array.isArray(bits)?bits:[bits],sampleFormat=primary.get(339)??1,formats=Array.isArray(sampleFormat)?sampleFormat:[sampleFormat];
+  const reasons=[];
+  if(![1,5,8,32946].includes(get(259,1)))reasons.push('Compression code is not supported by v3.0.3');
+  if(get(262,2)!==2)reasons.push('PhotometricInterpretation is not RGB (2)');
+  if(get(277,1)!==3)reasons.push('SamplesPerPixel is not exactly 3');
+  if(get(284,1)!==1)reasons.push('PlanarConfiguration is not chunky/contiguous (1)');
+  if(![1,2].includes(get(317,1)))reasons.push('Predictor is not 1 or 2');
+  if(bitsArr.length!==3||bitsArr.some(v=>v!==8&&v!==16)||new Set(bitsArr).size!==1)reasons.push('BitsPerSample is not 8/8/8 or 16/16/16');
+  if(formats.some(v=>v!==1))reasons.push('SampleFormat is not unsigned integer (1)');
+  if(primary.has(324))reasons.push('Image uses tiles rather than strips');
+  if(big)reasons.push('Image uses BigTIFF rather than classic TIFF');
+  lines.push('\n--- AstroForge v3.0.3 compatibility ---');
+  lines.push(reasons.length?'Reasons for rejection or unsupported layout:\n- '+reasons.join('\n- '):'Basic metadata appears compatible. If import still fails, the problem may be in strip decoding or TIFF tag handling.');
+ }
+ return lines.join('\n');
+}
+document.getElementById('analyze').addEventListener('click',async()=>{
+ const f=fileEl.files?.[0];if(!f){statusEl.textContent='Choose a TIFF file first.';return}
+ statusEl.textContent='Reading TIFF metadata…';copy.disabled=true;
+ try{lastReport=await analyze(f);reportEl.textContent=lastReport;statusEl.textContent='Analysis complete. Copy or screenshot the report.';copy.disabled=false}
+ catch(e){lastReport=`File: ${f.name}\nDiagnostic error: ${e.message}`;reportEl.textContent=lastReport;statusEl.textContent='Could not finish analysis. You can still share the error.';copy.disabled=false}
+});
+copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(lastReport);statusEl.textContent='Report copied. Paste it into our Copilot conversation.'}catch{statusEl.textContent='Copy unavailable. Take a screenshot of the report instead.'}});
+</script></body></html>
