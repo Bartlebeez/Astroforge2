@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AstroForge v3.0.4 Float32 Upgrade</title><style>body{background:#0b142b;color:#e8f7ff;font:16px system-ui;max-width:720px;margin:25px auto;padding:16px}section{border:1px solid #426487;border-radius:18px;background:#14243e;padding:18px}input,button{display:block;margin:16px 0;padding:13px;width:100%;border-radius:10px}button{background:#167eaa;color:white;border:0;font:inherit}pre{white-space:pre-wrap;color:#9ce9da}</style></head><body><h1>AstroForge v3.0.4 · Float32 TIFF Upgrade</h1><p>Select your working v3.0.3 editor HTML. This local patcher will create an updated editor with experimental Float32 RGB TIFF import. Your original file is unchanged.</p><section><input type="file" id="file" accept=".html,text/html"><button id="go">Create Updated Editor</button><pre id="status">Waiting for your editor HTML.</pre></section><script>
+const status=document.getElementById('status');
+const oldCheck="if(![1,5,8,32946].includes(compression)||![1,2].includes(predictor)||photo!==2||samples!==3||planar!==1||format!==1||!bps.every(v=>v===8||v===16)||bps.length!==3||new Set(bps).size!==1)throw Error('Supported TIFF: 8/16-bit RGB strips with no compression, LZW, or ZIP/Deflate (predictor 1/2)');";
+const newCheck="const float32=bps.length===3&&bps.every(v=>v===32)&&formats.every(v=>v===3);const integerRGB=bps.length===3&&bps.every(v=>v===8||v===16)&&new Set(bps).size===1&&formats.every(v=>v===1);if(![1,5,8,32946].includes(compression)||![1,2].includes(predictor)||photo!==2||samples!==3||planar!==1||!(float32||integerRGB)||(float32&&predictor!==1))throw Error('Supported TIFF: 8/16-bit integer RGB or 32-bit float RGB, LZW/ZIP/uncompressed strips; float requires predictor 1');";
+const newRender=`if(float32){
+ const sampled=new Float32Array(ow*oh*3),valid=[];
+ for(let y=0;y<oh;y++){
+  const sy=Math.min(h-1,Math.floor(y/scale)),strip=Math.floor(sy/rows),data=await getStrip(strip),start=(sy%rows)*stripWidth,view=new DataView(data.buffer,data.byteOffset,data.byteLength);
+  for(let x=0;x<ow;x++){
+   const sx=Math.min(w-1,Math.floor(x/scale)),o=start+sx*12,i=(y*ow+x)*3;
+   for(let c=0;c<3;c++){const v=view.getFloat32(o+c*4,le);sampled[i+c]=Number.isFinite(v)?v:0;if(Number.isFinite(v))valid.push(v)}
+  }
+ }
+ if(!valid.length)throw Error('Float TIFF contains no finite samples');
+ valid.sort((a,b)=>a-b);
+ const lo=valid[Math.floor(valid.length*.005)],hi=valid[Math.floor(valid.length*.995)],span=Math.max(1e-20,hi-lo),denom=Math.asinh(8);
+ for(let i=0;i<ow*oh;i++)for(let c=0;c<3;c++){
+  const t=Math.max(0,Math.min(1,(sampled[i*3+c]-lo)/span));
+  im.data[i*4+c]=Math.round(255*Math.asinh(8*t)/denom);
+ }
+ for(let i=3;i<im.data.length;i+=4)im.data[i]=255;
+}else{
+ for(let y=0;y<oh;y++){const sy=Math.min(h-1,Math.floor(y/scale)),strip=Math.floor(sy/rows),data=await getStrip(strip),start=(sy%rows)*stripWidth,view=new DataView(data.buffer,data.byteOffset,data.byteLength);for(let x=0;x<ow;x++){const sx=Math.min(w-1,Math.floor(x/scale)),o=start+sx*3*bytes,i=(y*ow+x)*4;for(let c=0;c<3;c++)im.data[i+c]=bytes===2?Math.round(view.getUint16(o+c*2,le)/257):view.getUint8(o+c);im.data[i+3]=255}}
+}`;
+function replaceOnce(s,a,b){if(!s.includes(a))throw Error('The selected editor does not match expected v3.0.3 code: '+a.slice(0,80));return s.replace(a,b)}
+document.getElementById('go').onclick=async()=>{try{
+ const file=document.getElementById('file').files[0];if(!file)throw Error('Choose your current editor HTML first');let s=await file.text();
+ s=replaceOnce(s,'format=field(339,[1])[0],predictor=field(317,[1])[0];','formats=field(339,[1]),format=formats[0],predictor=field(317,[1])[0];');
+ s=replaceOnce(s,oldCheck,newCheck);
+ s=replaceOnce(s,'if(bytes===2&&compression===1&&predictor===1)highBitSource=','if(bytes===2&&integerRGB&&compression===1&&predictor===1)highBitSource=');
+ const start=s.indexOf('for(let y=0;y<oh;y++){const sy=',s.indexOf('async function loadTiff('));const end=s.indexOf('ctx.putImageData(im,0,0);',start);
+ if(start<0||end<0||end-start>2000)throw Error('Could not locate the TIFF preview renderer');
+ s=s.slice(0,start)+newRender+'\n '+s.slice(end);
+ s=s.replace('AstroForge v3.0.3 Compressed TIFF','AstroForge v3.0.4 Float32 TIFF');
+ s=s.replace("status('RGB TIFF opened: '+w+' × '+h+' (8-bit preview; full-resolution 16-bit tonal export only for uncompressed TIFF without predictor).');","status('RGB TIFF opened: '+w+' × '+h+(float32?' (Float32 source; auto-stretched preview only, no full-resolution float export).':' (8-bit preview; full-resolution 16-bit tonal export only for uncompressed TIFF without predictor).'));");
+ const blob=new Blob([s],{type:'text/html'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='astroforge-v2.2.2-tiff-editor.html';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);status.textContent='Updated editor created. Back up the original, then replace the editor HTML in GitHub. Keep your Canon stacker and index.html unchanged.';
+ }catch(e){status.textContent='No file changed: '+e.message}}
+</script></body></html>
